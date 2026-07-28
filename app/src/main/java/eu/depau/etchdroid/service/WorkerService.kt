@@ -27,6 +27,13 @@ import eu.depau.etchdroid.massstorage.EtchDroidUsbMassStorageDevice
 import eu.depau.etchdroid.massstorage.UsbMassStorageDeviceDescriptor
 import eu.depau.etchdroid.massstorage.setUpLibUSB
 import eu.depau.etchdroid.plugins.telemetry.Telemetry
+import eu.depau.etchdroid.source.ContentUriImageSource
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
+import eu.depau.etchdroid.customization.SystemdCustomizationApplier
+import eu.depau.etchdroid.customization.SystemdCustomizationArtifacts
+import eu.depau.etchdroid.massstorage.fat.RaspberryPiBootVolume
+import eu.depau.etchdroid.customization.CloudInitCustomizationApplier
+import eu.depau.etchdroid.customization.CloudInitCustomizationArtifacts
 import eu.depau.etchdroid.service.WorkerServiceFlowImpl.verifyImage
 import eu.depau.etchdroid.service.WorkerServiceFlowImpl.writeImage
 import eu.depau.etchdroid.ui.ProgressActivity
@@ -47,7 +54,6 @@ import eu.depau.etchdroid.utils.ktexts.broadcastLocally
 import eu.depau.etchdroid.utils.ktexts.broadcastLocallySync
 import eu.depau.etchdroid.utils.ktexts.getDisplayName
 import eu.depau.etchdroid.utils.ktexts.getFileName
-import eu.depau.etchdroid.utils.ktexts.getFileSize
 import eu.depau.etchdroid.utils.ktexts.safeParcelableExtra
 import eu.depau.etchdroid.utils.ktexts.startForegroundSpecialUse
 import eu.depau.etchdroid.utils.ktexts.threadIdCompat
@@ -88,6 +94,7 @@ class WorkerService : LifecycleService() {
     private var mWakelockAcquireTime = -1L
     private var mWakeLock: PowerManager.WakeLock? = null
     private var mVerificationCancelled = false
+    private var mDownloadedImage: DownloadedImageDescriptor? = null
 
     private val mNotificationManager by lazy {
         getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -181,7 +188,8 @@ class WorkerService : LifecycleService() {
                                 status.totalBytes,
                                 isVerifying = status.isVerifying,
                                 packageContext = this@WorkerService,
-                                cls = ProgressActivity::class.java
+                                cls = ProgressActivity::class.java,
+                                downloadedImage = status.downloadedImage,
                             ).getProgressActivityPendingIntent(this@WorkerService)
                         )
                         .setSubText(
@@ -220,7 +228,8 @@ class WorkerService : LifecycleService() {
                                 status.totalBytes,
                                 status.exception,
                                 packageContext = this@WorkerService,
-                                cls = ProgressActivity::class.java
+                                cls = ProgressActivity::class.java,
+                                downloadedImage = status.downloadedImage,
                             ).getProgressActivityPendingIntent(this@WorkerService)
                         )
                         .setOngoing(false)
@@ -249,7 +258,8 @@ class WorkerService : LifecycleService() {
                                 mDestDevice,
                                 status.totalBytes,
                                 packageContext = this@WorkerService,
-                                cls = ProgressActivity::class.java
+                                cls = ProgressActivity::class.java,
+                                downloadedImage = status.downloadedImage,
                             ).getProgressActivityPendingIntent(this@WorkerService)
                         )
                         .setOngoing(false)
@@ -297,8 +307,11 @@ class WorkerService : LifecycleService() {
             mJobId = intent.getIntExtra("jobId", -1)
             offset = intent.getLongExtra("offset", 0L)
             verifyOnly = intent.getBooleanExtra("verifyOnly", false)
+            mDownloadedImage = intent.safeParcelableExtra("downloadedImage")
 
-            val fileName = mSourceUri.getFileName(this@WorkerService) ?: "Unknown file"
+            val fileName = mDownloadedImage?.displayName
+                ?: mSourceUri.getFileName(this@WorkerService)
+                ?: "Unknown file"
             Telemetry.configureScope {
                 setTag("intent", intent.toString())
                 setTag("job.id", mJobId.toString())
@@ -338,7 +351,8 @@ class WorkerService : LifecycleService() {
                 val downstreamException =
                     exception as? EtchDroidException ?: UnknownException(exception)
                 getErrorIntent(
-                    mSourceUri, mDestDevice, mJobId, 0, 0, exception = downstreamException
+                    mSourceUri, mDestDevice, mJobId, 0, 0,
+                    exception = downstreamException, downloadedImage = mDownloadedImage,
                 ).broadcastLocallySync(this@WorkerService)
             }
             stopSelf()
@@ -357,6 +371,8 @@ class WorkerService : LifecycleService() {
             var massStorageDev by massStorageDevDelegate
             var blockDev by lateInit<BlockDeviceDriver>()
             var rawSourceStream: InputStream? = null
+            val imageSource = mDownloadedImage?.openSource()
+                ?: ContentUriImageSource(this@WorkerService, mSourceUri)
             var currentOffset = offset
             var imageSize = 0L
 
@@ -396,7 +412,7 @@ class WorkerService : LifecycleService() {
                     throw UsbDriveTooLargeException()
                 }
 
-                imageSize = mSourceUri.getFileSize(this@WorkerService)
+                imageSize = imageSource.size
 
                 if (devSize < imageSize) {
                     Telemetry.captureMessage(
@@ -414,7 +430,8 @@ class WorkerService : LifecycleService() {
                     0f,
                     currentOffset,
                     imageSize,
-                    isVerifying = verifyOnly
+                    isVerifying = verifyOnly,
+                    downloadedImage = mDownloadedImage,
                 ).broadcastLocallySync(this@WorkerService)
 
                 val bufferSize = BUFFER_BLOCKS * blockDev.blockSize
@@ -422,7 +439,7 @@ class WorkerService : LifecycleService() {
                 // Write image
                 if (!verifyOnly) {
                     try {
-                        rawSourceStream = contentResolver.openInputStream(mSourceUri)!!
+                        rawSourceStream = imageSource.openVerifiedStream()
                     } catch (e: Exception) {
                         Telemetry.warning("Failed to open image file: ${e.message}")
                         throw OpenFileException("Failed to open image file", e)
@@ -447,7 +464,7 @@ class WorkerService : LifecycleService() {
 
                 // Verify written image
                 try {
-                    rawSourceStream = contentResolver.openInputStream(mSourceUri)!!
+                    rawSourceStream = imageSource.openVerifiedStream()
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to open image file", e)
                     throw OpenFileException("Failed to open image file", e)
@@ -471,7 +488,30 @@ class WorkerService : LifecycleService() {
                     ::ensureWakelock
                 )
 
-                getFinishedIntent(mSourceUri, mDestDevice, imageSize).broadcastLocallySync(
+                val bootVolume by lazy { RaspberryPiBootVolume.find(blockDev) }
+                mDownloadedImage?.systemdCustomization?.let { payload ->
+                    Telemetry.info("Applying Raspberry Pi systemd customization", "worker")
+                    SystemdCustomizationApplier(bootVolume.rootFiles()).apply(
+                        SystemdCustomizationArtifacts(
+                            payload.firstRunScript,
+                            payload.cmdlineArguments,
+                        )
+                    )
+                }
+                mDownloadedImage?.cloudInitCustomization?.let { payload ->
+                    Telemetry.info("Applying Raspberry Pi cloud-init customization", "worker")
+                    CloudInitCustomizationApplier(bootVolume.rootFiles()).apply(
+                        CloudInitCustomizationArtifacts(
+                            payload.userData,
+                            payload.networkConfig,
+                            payload.wifiCountry,
+                        )
+                    )
+                }
+
+                getFinishedIntent(
+                    mSourceUri, mDestDevice, imageSize, downloadedImage = mDownloadedImage,
+                ).broadcastLocallySync(
                     this@WorkerService
                 )
 
@@ -488,7 +528,8 @@ class WorkerService : LifecycleService() {
                     mJobId,
                     currentOffset,
                     imageSize,
-                    exception = downstreamException
+                    exception = downstreamException,
+                    downloadedImage = mDownloadedImage,
                 ).broadcastLocallySync(this@WorkerService)
             } finally {
                 finish()
@@ -553,7 +594,8 @@ class WorkerService : LifecycleService() {
             newSpeed,
             processedBytes,
             imageSize,
-            isVerifying = isVerifying
+            isVerifying = isVerifying,
+            downloadedImage = mDownloadedImage,
         ).broadcastLocally(this@WorkerService)
 
         mLastProgressUpdate = newTime
@@ -561,7 +603,9 @@ class WorkerService : LifecycleService() {
     }
 
     private val filenameStr: String by lazy {
-        mSourceUri.getDisplayName(this) ?: getString(R.string.unknown_filename)
+        mDownloadedImage?.displayName
+            ?: mSourceUri.getDisplayName(this)
+            ?: getString(R.string.unknown_filename)
     }
 
     private val basicForegroundNotification: Notification

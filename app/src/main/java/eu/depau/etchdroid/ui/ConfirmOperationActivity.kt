@@ -95,6 +95,7 @@ import eu.depau.etchdroid.massstorage.PreviewUsbDevice
 import eu.depau.etchdroid.massstorage.UsbMassStorageDeviceDescriptor
 import eu.depau.etchdroid.plugins.telemetry.Telemetry
 import eu.depau.etchdroid.service.WorkerService
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
 import eu.depau.etchdroid.ui.composables.MainView
 import eu.depau.etchdroid.ui.composables.ScreenSizeLayoutSelector
 import eu.depau.etchdroid.ui.composables.appiumTag
@@ -209,11 +210,17 @@ class ConfirmOperationActivity : ActivityBase() {
         unregisterUsbReceiver()
     }
 
-    private fun writeImage(uri: Uri, device: UsbMassStorageDeviceDescriptor) {
+    private fun writeImage(
+        uri: Uri,
+        device: UsbMassStorageDeviceDescriptor,
+        downloadedImage: DownloadedImageDescriptor?,
+    ) {
         println("writeImage $uri, $device")
         val jobId = Random.nextInt()
         val intent =
-            getStartJobIntent(uri, device, jobId, 0, false, this, WorkerService::class.java)
+            getStartJobIntent(
+                uri, device, jobId, 0, false, this, WorkerService::class.java, downloadedImage,
+            )
         Telemetry.addBreadcrumb {
             category = "flow"
             message = "Starting worker service; job ID: $jobId"
@@ -223,7 +230,8 @@ class ConfirmOperationActivity : ActivityBase() {
         startForegroundServiceCompat(intent)
         startActivity(
             getProgressUpdateIntent(
-                uri, device, jobId, 0f, 0, 0, false, this, ProgressActivity::class.java
+                uri, device, jobId, 0f, 0, 0, false, this, ProgressActivity::class.java,
+                downloadedImage,
             )
         )
         finish()
@@ -245,7 +253,8 @@ class ConfirmOperationActivity : ActivityBase() {
                 finish()
                 return
             }
-        mViewModel.init(openedImage, selectedDevice)
+        val downloadedImage = intent.safeParcelableExtra<DownloadedImageDescriptor>("downloadedImage")
+        mViewModel.init(openedImage, selectedDevice, downloadedImage)
 
         val imageFileName = openedImage.getFileName(this) ?: "unknown"
         Telemetry.addBreadcrumb {
@@ -326,7 +335,9 @@ class ConfirmOperationActivity : ActivityBase() {
                         onReady = {
                             println("onReady")
                             writeImage(
-                                uiState.openedImage!!, uiState.selectedDevice!!
+                                uiState.openedImage!!,
+                                uiState.selectedDevice!!,
+                                uiState.downloadedImage,
                             )
                         },
                         onDismissRequest = { showLayFlatDialog = false },
@@ -541,14 +552,15 @@ fun ConfirmationView(
                         val context = LocalContext.current
                         val sourceFileName by remember {
                             derivedStateOf {
-                                sourceUri?.getFileName(context)
+                                uiState.downloadedImage?.displayName ?: sourceUri?.getFileName(context)
                                     ?: context.getString(R.string.unknown_filename)
                             }
                         }
                         val sourceFileSize by remember {
                             derivedStateOf {
                                 try {
-                                    sourceUri!!.getFileSize(context).toHRSize()
+                                    uiState.downloadedImage?.extractedSize?.toHRSize()
+                                        ?: sourceUri!!.getFileSize(context).toHRSize()
                                 } catch (e: Exception) {
                                     Log.w(TAG, "Failed to get file size", e)
                                     "Unknown file size"

@@ -117,6 +117,7 @@ import eu.depau.etchdroid.plugins.telemetry.Telemetry.telemetryTag
 import eu.depau.etchdroid.plugins.telemetry.TelemetryLevel
 import eu.depau.etchdroid.plugins.telemetry.TelemetryTraced
 import eu.depau.etchdroid.service.WorkerService
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
 import eu.depau.etchdroid.ui.composables.GifImage
 import eu.depau.etchdroid.ui.composables.KeepScreenOn
 import eu.depau.etchdroid.ui.composables.MainView
@@ -227,7 +228,7 @@ class ProgressActivity : ActivityBase() {
             mViewModel.refreshSettings(this)
         }
         refreshNotificationsPermission()
-        mViewModel.updateFromIntent(intent)
+        mViewModel.initializeFromIntent(intent)
 
         Telemetry.configureScope {
             val state = mViewModel.state.value
@@ -278,7 +279,8 @@ class ProgressActivity : ActivityBase() {
                                 exception = appState.exception!! as FatalException,
                                 imageUri = appState.sourceUri!!,
                                 jobId = appState.jobId,
-                                device = appState.destDevice!!
+                                device = appState.destDevice!!,
+                                downloadedImage = appState.downloadedImage,
                             )
                         }
                     }
@@ -747,7 +749,8 @@ fun JobInProgressView(
             uiState.jobId,
             uiState.isVerifying,
             uiState.destDevice!!,
-            uiState.processedBytes
+            uiState.processedBytes,
+            uiState.downloadedImage,
         )
         ReconnectUsbDriveDialog(exception = uiState.exception as RecoverableException)
     }
@@ -1079,6 +1082,7 @@ fun FatalErrorView(
     imageUri: Uri,
     jobId: Int,
     device: UsbMassStorageDeviceDescriptor,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ) {
     FatalErrorViewLayout(
         modifier = Modifier.fillMaxSize(),
@@ -1141,7 +1145,8 @@ fun FatalErrorView(
                         0,
                         false,
                         activity,
-                        WorkerService::class.java
+                        WorkerService::class.java,
+                        downloadedImage,
                     )
                     Log.d(TAG, "Starting service with intent: $serviceIntent")
                     activity.startForegroundServiceCompat(serviceIntent)
@@ -1169,6 +1174,7 @@ fun AutoJobRestarter(
     isVerifying: Boolean,
     expectedDevice: UsbMassStorageDeviceDescriptor,
     resumeOffset: Long,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ) {
     val context = LocalContext.current
     val activity = remember { context.activity } ?: run {
@@ -1237,7 +1243,8 @@ fun AutoJobRestarter(
                             resumeOffset,
                             isVerifying,
                             activity,
-                            WorkerService::class.java
+                            WorkerService::class.java,
+                            downloadedImage,
                         )
                         Log.d(TAG, "Starting service with intent: $serviceIntent")
                         activity.startForegroundServiceCompat(serviceIntent)

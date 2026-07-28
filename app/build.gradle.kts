@@ -126,6 +126,7 @@ dependencies {
     implementation(libs.lifecycle.service)
     implementation(libs.localbroadcastmanager)
     implementation(libs.lottie.compose)
+    implementation(libs.xz)
     implementation(libs.material)
     implementation(libs.material.icons.extended)
     implementation(libs.material3)

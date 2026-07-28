@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpCenter
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.twotone.Check
 import androidx.compose.material.icons.twotone.Clear
 import androidx.compose.material.icons.twotone.Info
@@ -100,11 +102,22 @@ import eu.depau.etchdroid.PRIVACY_URL
 import eu.depau.etchdroid.R
 import eu.depau.etchdroid.ThemeMode
 import eu.depau.etchdroid.getConfirmOperationActivityIntent
+import eu.depau.etchdroid.catalog.CatalogRepository
+import eu.depau.etchdroid.catalog.OsImage
+import eu.depau.etchdroid.catalog.OsCategory
+import eu.depau.etchdroid.catalog.InitFormat
+import eu.depau.etchdroid.customization.CloudInitCustomizationGenerator
+import eu.depau.etchdroid.customization.SystemdCustomizationGenerator
+import eu.depau.etchdroid.customization.SystemdCustomizationSettings
 import eu.depau.etchdroid.massstorage.IUsbMassStorageDeviceDescriptor
 import eu.depau.etchdroid.massstorage.UsbMassStorageDeviceDescriptor
 import eu.depau.etchdroid.plugins.telemetry.Telemetry
 import eu.depau.etchdroid.plugins.telemetry.TelemetryLevel
 import eu.depau.etchdroid.ui.composables.MainView
+import eu.depau.etchdroid.ui.composables.RaspberryPiCatalogSheet
+import eu.depau.etchdroid.ui.composables.RaspberryPiCustomizationDefaults
+import eu.depau.etchdroid.ui.composables.RaspberryPiCustomizationInput
+import eu.depau.etchdroid.ui.composables.RaspberryPiCustomizationSheet
 import eu.depau.etchdroid.ui.composables.ScreenSizeLayoutSelector
 import eu.depau.etchdroid.ui.composables.appiumTag
 import eu.depau.etchdroid.ui.composables.coloredShadow
@@ -115,13 +128,28 @@ import eu.depau.etchdroid.utils.broadcastReceiver
 import eu.depau.etchdroid.utils.ktexts.getFileName
 import eu.depau.etchdroid.utils.ktexts.registerExportedReceiver
 import eu.depau.etchdroid.utils.ktexts.usbDevice
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
+import eu.depau.etchdroid.source.ImagePreparation
+import eu.depau.etchdroid.source.SystemdCustomizationPayload
+import eu.depau.etchdroid.source.CloudInitCustomizationPayload
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URI
 
 private const val TAG = "MainActivity"
+private val RASPBERRY_PI_CATALOG =
+    URI.create("https://downloads.raspberrypi.com/os_list_imagingutility_v4.json")
 
 
 class MainActivity : ActivityBase() {
     private val mViewModel: MainActivityViewModel by viewModels()
     private lateinit var mSettings: AppSettings
+    private var mDownloadJob: Job? = null
 
     private val mFilePickerActivity: ActivityResultLauncher<Array<String>> =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { result ->
@@ -181,15 +209,148 @@ class MainActivity : ActivityBase() {
     private fun launchConfirmationActivity(
         selectedDevice: UsbMassStorageDeviceDescriptor,
         openedImage: Uri,
+        downloadedImage: DownloadedImageDescriptor? = null,
     ) {
         startActivity(
             getConfirmOperationActivityIntent(
                 openedImage,
                 selectedDevice,
                 this,
-                ConfirmOperationActivity::class.java
+                ConfirmOperationActivity::class.java,
+                downloadedImage,
             )
         )
+    }
+
+    private fun loadOnlineCatalog() {
+        mViewModel.showOnlineCatalog(true)
+        mViewModel.setCatalogLoading()
+        lifecycleScope.launch {
+            try {
+                val catalog = withContext(Dispatchers.IO) {
+                    CatalogRepository(catalogCacheDirectory(RASPBERRY_PI_CATALOG))
+                        .load(RASPBERRY_PI_CATALOG).catalog
+                }
+                mViewModel.setCatalog(catalog)
+            } catch (failure: Exception) {
+                Log.e(TAG, "Failed to load Raspberry Pi catalog", failure)
+                mViewModel.setCatalogError(
+                    failure.message ?: getString(R.string.catalog_load_failed)
+                )
+            }
+        }
+    }
+
+    private fun loadRemoteCategory(category: OsCategory) {
+        val uri = category.subitemsUrl ?: return
+        if (mViewModel.state.value.remoteCatalogItems.containsKey(uri.toString())) return
+        mViewModel.setCatalogLoading()
+        lifecycleScope.launch {
+            try {
+                val catalog = withContext(Dispatchers.IO) {
+                    CatalogRepository(catalogCacheDirectory(uri)).load(uri).catalog
+                }
+                mViewModel.setRemoteCatalog(uri.toString(), catalog.items)
+            } catch (failure: Exception) {
+                mViewModel.setCatalogError(
+                    failure.message ?: getString(R.string.catalog_load_failed)
+                )
+            }
+        }
+    }
+
+    private fun catalogCacheDirectory(uri: URI) =
+        File(cacheDir, "rpi-catalog/${uri.toString().hashCode().toUInt().toString(16)}")
+
+    private fun prepareOnlineImage(
+        image: OsImage,
+        customization: RaspberryPiCustomizationInput?,
+    ) {
+        mViewModel.showOnlineCatalog(true)
+        mViewModel.setDownload(image, 0f)
+        mDownloadJob?.cancel()
+        mDownloadJob = lifecycleScope.launch {
+            try {
+                val (source, payload) = withContext(Dispatchers.IO) {
+                    val payloads: Pair<SystemdCustomizationPayload?, CloudInitCustomizationPayload?> =
+                        customization?.let { input ->
+                        val passwordHash = input.password.takeIf { it.isNotEmpty() }?.let {
+                            SystemdCustomizationGenerator.hashPassword(it)
+                        }
+                        val settings = SystemdCustomizationSettings(
+                            hostname = input.hostname.ifBlank { null },
+                            username = input.username.ifBlank { null },
+                            passwordHash = passwordHash,
+                            sshEnabled = input.sshEnabled,
+                            sshPasswordAuthentication = input.sshPasswordAuthentication,
+                            sshAuthorizedKeys = input.sshPublicKey.lines(),
+                            wifiSsid = input.wifiSsid.ifBlank { null },
+                            wifiPassword = input.wifiPassword.ifBlank { null },
+                            wifiHidden = input.wifiHidden,
+                            wifiCountry = input.wifiCountry.ifBlank { null },
+                            timezone = input.timezone.ifBlank { null },
+                            keyboardLayout = input.keyboardLayout.ifBlank { null },
+                            locale = input.locale.ifBlank { null },
+                            passwordlessSudo = input.passwordlessSudo,
+                            enableUsbGadget = input.enableUsbGadget,
+                            enableI2c = input.enableI2c,
+                            enableSpi = input.enableSpi,
+                            enableOneWire = input.enableOneWire,
+                            enableSerialConsole = input.enableSerialConsole,
+                            enableSerialHardware = input.enableSerialHardware,
+                        )
+                        when (image.initFormat) {
+                            InitFormat.SYSTEMD -> {
+                                val artifacts = SystemdCustomizationGenerator.generate(settings)
+                                SystemdCustomizationPayload(
+                                    artifacts.firstRunScript, artifacts.cmdlineArguments,
+                                ) to null
+                            }
+                            InitFormat.CLOUD_INIT, InitFormat.CLOUD_INIT_RPI -> {
+                                val artifacts = CloudInitCustomizationGenerator.generate(settings)
+                                null to CloudInitCustomizationPayload(
+                                    artifacts.userData, artifacts.networkConfig, artifacts.wifiCountry,
+                                )
+                            }
+                            else -> null to null
+                        }
+                        } ?: (null to null)
+                    val downloadContext = coroutineContext
+                    val source = ImagePreparation(File(cacheDir, "rpi-images")).prepare(image) { progress ->
+                        downloadContext.ensureActive()
+                        mViewModel.setDownload(
+                            image,
+                            progress.downloadedBytes.toFloat() / progress.totalBytes,
+                        )
+                    }
+                    source to payloads
+                }
+                val descriptor = source.descriptor(payload.first, payload.second)
+                val uri = Uri.Builder()
+                    .scheme("etchdroid")
+                    .authority("download")
+                    .appendPath(descriptor.extractedSha256)
+                    .build()
+                mViewModel.setDownloadedImage(uri, descriptor)
+                if (mViewModel.state.value.massStorageDevices.size == 1) {
+                    launchConfirmationActivity(
+                        mViewModel.state.value.massStorageDevices.first(),
+                        uri,
+                        descriptor,
+                    )
+                }
+            } catch (_: CancellationException) {
+                mViewModel.setDownload(null)
+            } catch (failure: Exception) {
+                Log.e(TAG, "Failed to prepare Raspberry Pi image", failure)
+                mViewModel.setDownload(null)
+                mViewModel.setCatalogError(
+                    failure.message ?: getString(R.string.image_download_failed)
+                )
+            } finally {
+                mDownloadJob = null
+            }
+        }
     }
 
     private fun openUri(uri: Uri, userSaysYolo: Boolean = false) {
@@ -260,6 +421,7 @@ class MainActivity : ActivityBase() {
         setContent {
             val snackbarHostState = remember { SnackbarHostState() }
             var telemetryDialogOpen by remember { mutableStateOf(false) }
+            var customizingImage by remember { mutableStateOf<OsImage?>(null) }
 
             fun setTelemetry(enabled: Boolean) {
                 mViewModel.setTelemetry(enabled)
@@ -280,6 +442,7 @@ class MainActivity : ActivityBase() {
                         }
                         mFilePickerActivity.launch()
                     },
+                    onRaspberryPiClick = ::loadOnlineCatalog,
                     openAboutView = {
                         startActivity(Intent(this, AboutActivity::class.java))
                     },
@@ -300,7 +463,7 @@ class MainActivity : ActivityBase() {
                 if (uiState.openedImage != null) {
                     UsbDevicePickerBottomSheet(
                         onDismissRequest = {
-                            mViewModel.setOpenedImage(null)
+                            mViewModel.clearOpenedImage()
                         },
                         selectDevice = {
                             Telemetry.addBreadcrumb {
@@ -316,9 +479,84 @@ class MainActivity : ActivityBase() {
                             launchConfirmationActivity(
                                 it as UsbMassStorageDeviceDescriptor,
                                 mViewModel.state.value.openedImage!!,
+                                mViewModel.state.value.downloadedImage,
                             )
                         },
                         availableDevices = { uiState.massStorageDevices }
+                    )
+                }
+
+                if (uiState.showOnlineCatalog) {
+                    RaspberryPiCatalogSheet(
+                        catalog = uiState.onlineCatalog,
+                        loading = uiState.onlineCatalogLoading,
+                        error = uiState.onlineCatalogError,
+                        downloadingImage = uiState.downloadingImage,
+                        downloadProgress = uiState.downloadProgress,
+                        remoteCatalogItems = uiState.remoteCatalogItems,
+                        onDismiss = {
+                            if (uiState.downloadingImage == null) {
+                                mViewModel.showOnlineCatalog(false)
+                            }
+                        },
+                        onRetry = ::loadOnlineCatalog,
+                        onSelectImage = { image ->
+                            mViewModel.showOnlineCatalog(false)
+                            customizingImage = image
+                        },
+                        onLoadCategory = ::loadRemoteCategory,
+                        onCancelDownload = { mDownloadJob?.cancel() },
+                    )
+                }
+
+                customizingImage?.let { image ->
+                    RaspberryPiCustomizationSheet(
+                        image = image,
+                        defaults = RaspberryPiCustomizationDefaults(
+                            hostname = mSettings.rpiHostname,
+                            username = mSettings.rpiUsername,
+                            wifiSsid = mSettings.rpiWifiSsid,
+                            wifiCountry = mSettings.rpiWifiCountry,
+                            sshEnabled = mSettings.rpiSshEnabled,
+                            sshPasswordAuthentication = mSettings.rpiSshPasswordAuthentication,
+                            sshPublicKey = mSettings.rpiSshPublicKey,
+                            wifiHidden = mSettings.rpiWifiHidden,
+                            timezone = mSettings.rpiTimezone,
+                            keyboardLayout = mSettings.rpiKeyboardLayout,
+                            locale = mSettings.rpiLocale,
+                            passwordlessSudo = mSettings.rpiPasswordlessSudo,
+                            enableUsbGadget = mSettings.rpiEnableUsbGadget,
+                            enableI2c = mSettings.rpiEnableI2c,
+                            enableSpi = mSettings.rpiEnableSpi,
+                            enableOneWire = mSettings.rpiEnableOneWire,
+                            enableSerialConsole = mSettings.rpiEnableSerialConsole,
+                            enableSerialHardware = mSettings.rpiEnableSerialHardware,
+                        ),
+                        onDismiss = { customizingImage = null },
+                        onDefaultsChanged = { defaults ->
+                            mSettings.rpiHostname = defaults.hostname
+                            mSettings.rpiUsername = defaults.username
+                            mSettings.rpiWifiSsid = defaults.wifiSsid
+                            mSettings.rpiWifiCountry = defaults.wifiCountry
+                            mSettings.rpiSshEnabled = defaults.sshEnabled
+                            mSettings.rpiSshPasswordAuthentication = defaults.sshPasswordAuthentication
+                            mSettings.rpiSshPublicKey = defaults.sshPublicKey
+                            mSettings.rpiWifiHidden = defaults.wifiHidden
+                            mSettings.rpiTimezone = defaults.timezone
+                            mSettings.rpiKeyboardLayout = defaults.keyboardLayout
+                            mSettings.rpiLocale = defaults.locale
+                            mSettings.rpiPasswordlessSudo = defaults.passwordlessSudo
+                            mSettings.rpiEnableUsbGadget = defaults.enableUsbGadget
+                            mSettings.rpiEnableI2c = defaults.enableI2c
+                            mSettings.rpiEnableSpi = defaults.enableSpi
+                            mSettings.rpiEnableOneWire = defaults.enableOneWire
+                            mSettings.rpiEnableSerialConsole = defaults.enableSerialConsole
+                            mSettings.rpiEnableSerialHardware = defaults.enableSerialHardware
+                        },
+                        onContinue = { input ->
+                            customizingImage = null
+                            prepareOnlineImage(image, input)
+                        },
                     )
                 }
 
@@ -475,6 +713,7 @@ fun StartView(
     setThemeMode: (ThemeMode) -> Unit = {},
     setDynamicTheme: (Boolean) -> Unit = {},
     onCTAClick: () -> Unit = {},
+    onRaspberryPiClick: () -> Unit = {},
     openAboutView: () -> Unit = {},
     toggleTelemetry: () -> Unit = {},
 ) {
@@ -532,21 +771,28 @@ fun StartView(
             )
         },
         mainButton = {
-            val label = stringResource(R.string.write_an_image)
-            ExtendedFloatingActionButton(
-                onClick = onCTAClick,
-                modifier = Modifier.appiumTag("writeImageCTA"),
-                text = { Text(label) },
-                icon = {
-                    Icon(
-                        imageVector = ImageVector.vectorResource(
-                            id = R.drawable.ic_write_to_usb
-                        ),
-                        // button isn't focusable without this for some reason
-                        contentDescription = label
-                    )
-                },
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val label = stringResource(R.string.write_an_image)
+                ExtendedFloatingActionButton(
+                    onClick = onCTAClick,
+                    modifier = Modifier.appiumTag("writeImageCTA"),
+                    text = { Text(label) },
+                    icon = {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(id = R.drawable.ic_write_to_usb),
+                            contentDescription = label,
+                        )
+                    },
+                )
+                OutlinedButton(onClick = onRaspberryPiClick) {
+                    Icon(Icons.Outlined.CloudDownload, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.browse_raspberry_pi_images))
+                }
+            }
         },
         bottomButton = {
             OutlinedButton(onClick = { whatCanIWriteOpen = true }) {

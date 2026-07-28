@@ -20,6 +20,42 @@
     <string name="permission_denied_for_usb_device" comment="Displayed in a toast when the usb permission is denied">"Permission denied for USB device %1$s"</string>
     <string name="usb_device_was_unplugged" comment="Displayed in a toast when the USB device is unplugged">USB device was unplugged</string>
     <string name="write_an_image" comment="Displayed in the home page main call-to-action button">Write an image</string>
+    <string name="raspberry_pi_images">Raspberry Pi images</string>
+    <string name="browse_raspberry_pi_images">Browse Raspberry Pi images</string>
+    <string name="downloading_image">Downloading %1$s</string>
+    <string name="retry">Retry</string>
+    <string name="back">Back</string>
+    <string name="catalog_load_failed">Could not load the image catalog</string>
+    <string name="image_download_failed">Could not download the image</string>
+    <string name="customization_not_supported">This image does not support configuration with the currently implemented format.</string>
+    <string name="continue_without_customization">Continue without configuration</string>
+    <string name="hostname">Hostname</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="show_password">Show password</string>
+    <string name="hide_password">Hide password</string>
+    <string name="wifi_ssid">Wi-Fi network</string>
+    <string name="wifi_password">Wi-Fi password</string>
+    <string name="wifi_country">Wi-Fi country code</string>
+    <string name="enable_ssh">Enable SSH</string>
+    <string name="ssh_password_authentication">Allow SSH password authentication</string>
+    <string name="ssh_public_key">SSH public key</string>
+    <string name="download_and_write">Download and continue</string>
+    <string name="cancel_download">Cancel download</string>
+    <string name="all_models">All models</string>
+    <string name="account_credentials_required">Enter a password or SSH public key for this account</string>
+    <string name="hidden_wifi">Hidden Wi-Fi network</string>
+    <string name="timezone">Timezone (for example Europe/London)</string>
+    <string name="keyboard_layout">Keyboard layout (for example gb)</string>
+    <string name="locale">Locale (for example en_GB.UTF-8)</string>
+    <string name="passwordless_sudo">Allow passwordless sudo</string>
+    <string name="hardware_interfaces">Hardware interfaces</string>
+    <string name="usb_gadget_mode">Enable USB gadget mode</string>
+    <string name="enable_i2c">Enable I2C</string>
+    <string name="enable_spi">Enable SPI</string>
+    <string name="enable_onewire">Enable 1-Wire</string>
+    <string name="serial_console">Enable serial console</string>
+    <string name="serial_hardware">Enable serial hardware</string>
     <string name="whats_supported" comment="Displayed in the homepage; opens a page that lists all the supported devices and formats">What\'s supported?</string>
     <string name="style" comment="Title of the menu that allows selecting the app color scheme">Style</string>
     <string name="device_setting" comment="Style menu option that selects the device default light/dark theme">Device setting</string>

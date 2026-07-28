@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Parcelable
 import eu.depau.etchdroid.massstorage.UsbMassStorageDeviceDescriptor
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
 import eu.depau.etchdroid.utils.exception.base.EtchDroidException
 import eu.depau.etchdroid.utils.ktexts.safeParcelableExtra
 import kotlinx.parcelize.IgnoredOnParcel
@@ -31,6 +32,7 @@ data class JobStatusInfo(
     val jobId: Int,
     val isVerifying: Boolean = false,
     val exception: EtchDroidException? = null,
+    val downloadedImage: DownloadedImageDescriptor? = null,
 ) : Parcelable {
     @IgnoredOnParcel
     val percent =
@@ -47,11 +49,13 @@ fun getConfirmOperationActivityIntent(
     destDevice: UsbMassStorageDeviceDescriptor,
     packageContext: Context? = null,
     cls: Class<*>? = null,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ): Intent {
     return mkIntent(packageContext, cls).apply {
         data = sourceUri
         putExtra("sourceUri", sourceUri)
         putExtra("destDevice", destDevice)
+        putExtra("downloadedImage", downloadedImage)
     }
 }
 
@@ -63,6 +67,7 @@ fun getStartJobIntent(
     verifyOnly: Boolean = false,
     packageContext: Context? = null,
     cls: Class<*>? = null,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ): Intent {
     return mkIntent(packageContext, cls).apply {
         action = Intents.START_JOB
@@ -72,6 +77,7 @@ fun getStartJobIntent(
         putExtra("jobId", jobId)
         putExtra("offset", offset)
         putExtra("verifyOnly", verifyOnly)
+        putExtra("downloadedImage", downloadedImage)
     }
 }
 
@@ -85,13 +91,14 @@ fun getProgressUpdateIntent(
     isVerifying: Boolean = false,
     packageContext: Context? = null,
     cls: Class<*>? = null,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ) = mkIntent(packageContext, cls).apply {
     action = Intents.JOB_PROGRESS
     putExtra("sourceUri", sourceUri)
     putExtra(
         "status", JobStatusInfo(
             sourceUri, destDevice, processedBytes, totalBytes, speed, jobId,
-            isVerifying = isVerifying
+            isVerifying = isVerifying, downloadedImage = downloadedImage
         )
     )
 }
@@ -105,6 +112,7 @@ fun getErrorIntent(
     exception: EtchDroidException,
     packageContext: Context? = null,
     cls: Class<*>? = null,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ) = mkIntent(packageContext, cls).apply {
     action = Intents.ERROR
     putExtra("sourceUri", sourceUri)
@@ -112,7 +120,7 @@ fun getErrorIntent(
         "status",
         JobStatusInfo(
             sourceUri, destDevice, processedBytes, totalBytes,
-            jobId = jobId, exception = exception
+            jobId = jobId, exception = exception, downloadedImage = downloadedImage
         )
     )
 }
@@ -123,10 +131,11 @@ fun getFinishedIntent(
     totalBytes: Long,
     packageContext: Context? = null,
     cls: Class<*>? = null,
+    downloadedImage: DownloadedImageDescriptor? = null,
 ) = mkIntent(packageContext, cls).apply {
     action = Intents.FINISHED
     putExtra("sourceUri", sourceUri)
-    putExtra("status", JobStatusInfo(sourceUri, destDevice, totalBytes, totalBytes, jobId = -1))
+    putExtra("status", JobStatusInfo(sourceUri, destDevice, totalBytes, totalBytes, jobId = -1, downloadedImage = downloadedImage))
 }
 
 fun Intent.getProgressActivityPendingIntent(

@@ -16,6 +16,7 @@ libaums-libusbcommunication = "0.3.0"
 lifecycle = "2.10.0"
 localbroadcastmanager = "1.1.0"
 lottie = "6.7.1"
+xz = "1.10"
 material = "1.14.0"
 material3 = "1.4.0"
 material3-adaptive = "1.2.0"
@@ -70,6 +71,7 @@ lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtim
 lifecycle-service = { group = "androidx.lifecycle", name = "lifecycle-service", version.ref = "lifecycle" }
 localbroadcastmanager = { group = "androidx.localbroadcastmanager", name = "localbroadcastmanager", version.ref = "localbroadcastmanager" }
 lottie-compose = { group = "com.airbnb.android", name = "lottie-compose", version.ref = "lottie" }
+xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
 material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }

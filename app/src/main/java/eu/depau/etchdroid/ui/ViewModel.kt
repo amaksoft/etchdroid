@@ -12,6 +12,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.ViewModel
 import eu.depau.etchdroid.AppSettings
+import eu.depau.etchdroid.catalog.OsCatalog
+import eu.depau.etchdroid.catalog.OsImage
+import eu.depau.etchdroid.catalog.CatalogItem
 import eu.depau.etchdroid.Intents
 import eu.depau.etchdroid.JobStatusInfo
 import eu.depau.etchdroid.SettingChangeListener
@@ -20,6 +23,7 @@ import eu.depau.etchdroid.massstorage.EtchDroidUsbMassStorageDevice.Companion.ma
 import eu.depau.etchdroid.massstorage.UsbMassStorageDeviceDescriptor
 import eu.depau.etchdroid.plugins.telemetry.Telemetry
 import eu.depau.etchdroid.plugins.telemetry.TelemetryLevel
+import eu.depau.etchdroid.source.DownloadedImageDescriptor
 import eu.depau.etchdroid.utils.exception.ServiceTimeoutException
 import eu.depau.etchdroid.utils.exception.base.EtchDroidException
 import eu.depau.etchdroid.utils.exception.base.RecoverableException
@@ -87,6 +91,14 @@ data class MainActivityState(
     val massStorageDevices: Set<UsbMassStorageDeviceDescriptor> = emptySet(),
     val telemetry: Boolean = false,
     val showTelemetry: Boolean = true,
+    val showOnlineCatalog: Boolean = false,
+    val onlineCatalog: OsCatalog? = null,
+    val onlineCatalogLoading: Boolean = false,
+    val onlineCatalogError: String? = null,
+    val downloadingImage: OsImage? = null,
+    val downloadProgress: Float? = null,
+    val downloadedImage: DownloadedImageDescriptor? = null,
+    val remoteCatalogItems: Map<String, List<CatalogItem>> = emptyMap(),
 ) : IThemeState {
     companion object {
         val Empty: MainActivityState
@@ -119,8 +131,52 @@ class MainActivityViewModel : ViewModel(), SettingChangeListener, IThemeViewMode
 
     fun setOpenedImage(uri: Uri?) {
         _state.update {
-            it.copy(openedImage = uri)
+            it.copy(openedImage = uri, downloadedImage = null)
         }
+    }
+
+    fun showOnlineCatalog(show: Boolean) = _state.update { it.copy(showOnlineCatalog = show) }
+
+    fun setCatalogLoading() = _state.update {
+        it.copy(onlineCatalogLoading = true, onlineCatalogError = null)
+    }
+
+    fun setCatalog(catalog: OsCatalog) = _state.update {
+        it.copy(onlineCatalog = catalog, onlineCatalogLoading = false, onlineCatalogError = null)
+    }
+
+    fun setRemoteCatalog(url: String, items: List<CatalogItem>) = _state.update {
+        it.copy(
+            remoteCatalogItems = it.remoteCatalogItems + (url to items),
+            onlineCatalogLoading = false,
+            onlineCatalogError = null,
+        )
+    }
+
+    fun setCatalogError(message: String) = _state.update {
+        it.copy(onlineCatalogLoading = false, onlineCatalogError = message)
+    }
+
+    fun setDownload(image: OsImage?, progress: Float? = null) = _state.update {
+        it.copy(
+            downloadingImage = image,
+            downloadProgress = progress,
+            onlineCatalogError = if (image != null) null else it.onlineCatalogError,
+        )
+    }
+
+    fun setDownloadedImage(uri: Uri, descriptor: DownloadedImageDescriptor) = _state.update {
+        it.copy(
+            openedImage = uri,
+            downloadedImage = descriptor,
+            downloadingImage = null,
+            downloadProgress = null,
+            showOnlineCatalog = false,
+        )
+    }
+
+    fun clearOpenedImage() = _state.update {
+        it.copy(openedImage = null, downloadedImage = null)
     }
 
 
@@ -172,6 +228,7 @@ data class ConfirmOperationActivityState(
     val openedImage: Uri? = null,
     val selectedDevice: UsbMassStorageDeviceDescriptor? = null,
     val hasUsbPermission: Boolean = false,
+    val downloadedImage: DownloadedImageDescriptor? = null,
 ) : IThemeState {
     companion object {
         val Empty: ConfirmOperationActivityState
@@ -197,11 +254,16 @@ class ConfirmOperationActivityViewModel : ViewModel(), SettingChangeListener,
         _state.update { state }
     }
 
-    fun init(openedImage: Uri?, selectedDevice: UsbMassStorageDeviceDescriptor?) = _state.update {
+    fun init(
+        openedImage: Uri?,
+        selectedDevice: UsbMassStorageDeviceDescriptor?,
+        downloadedImage: DownloadedImageDescriptor? = null,
+    ) = _state.update {
         it.copy(
             openedImage = openedImage,
             selectedDevice = selectedDevice,
             hasUsbPermission = false,
+            downloadedImage = downloadedImage,
         )
     }
 
@@ -232,6 +294,7 @@ data class ProgressActivityState(
     val recoverableError: Boolean = false,
     val notificationsPermission: Boolean = false,
     val showNotificationsBanner: Boolean = true,
+    val downloadedImage: DownloadedImageDescriptor? = null,
     val lastNotificationTime: Long = System.currentTimeMillis(),
 ) : IThemeState {
     companion object {
@@ -243,6 +306,7 @@ data class ProgressActivityState(
 class ProgressActivityViewModel : ViewModel(), SettingChangeListener, IThemeViewModel<ProgressActivityState> {
     private val _state = MutableStateFlow(ProgressActivityState.Empty)
     override val state: StateFlow<ProgressActivityState> = _state.asStateFlow()
+    private var launchIntentConsumed = false
 
     override fun refreshSettings(settings: AppSettings) {
         _state.update {
@@ -257,7 +321,13 @@ class ProgressActivityViewModel : ViewModel(), SettingChangeListener, IThemeView
         _state.update { state }
     }
 
+    fun initializeFromIntent(intent: Intent) {
+        if (launchIntentConsumed) return
+        updateFromIntent(intent)
+    }
+
     fun updateFromIntent(intent: Intent) {
+        launchIntentConsumed = true
         val sourceUri = intent.safeParcelableExtra<Uri>("sourceUri")!!
         val status = intent.safeParcelableExtra<JobStatusInfo>("status")!!
 
@@ -293,6 +363,7 @@ class ProgressActivityViewModel : ViewModel(), SettingChangeListener, IThemeView
                         destDevice = status.destDevice,
                         exception = null,
                         lastNotificationTime = System.currentTimeMillis(),
+                        downloadedImage = status.downloadedImage,
                     )
                 }
             }
@@ -307,6 +378,7 @@ class ProgressActivityViewModel : ViewModel(), SettingChangeListener, IThemeView
                         totalBytes = status.totalBytes,
                         percent = 100,
                         lastNotificationTime = System.currentTimeMillis(),
+                        downloadedImage = status.downloadedImage,
                     )
                 }
             }
@@ -323,6 +395,7 @@ class ProgressActivityViewModel : ViewModel(), SettingChangeListener, IThemeView
                         totalBytes = status.totalBytes,
                         percent = status.percent,
                         lastNotificationTime = System.currentTimeMillis(),
+                        downloadedImage = status.downloadedImage,
                     )
                 }
                 if (status.exception != null) {
